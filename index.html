@@ -1,0 +1,662 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Lughat Royale V5 - Flight Ready</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Segoe UI', sans-serif; user-select: none; }
+        #crosshair {
+            position: absolute; top: 50%; left: 50%; width: 24px; height: 24px;
+            background: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="2" x2="12" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/></svg>');
+            transform: translate(-50%, -50%); pointer-events: none; z-index: 10; opacity: 0.8;
+        }
+        #ui-layer {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none;
+        }
+        #hud-bottom {
+            position: absolute; bottom: 20px; width: 100%; text-align: center;
+            display: flex; flex-direction: column; align-items: center; gap: 10px;
+        }
+        #interaction-prompt {
+            font-size: 20px; color: #f1c40f; font-weight: bold; text-shadow: 1px 1px 2px black;
+            opacity: 0; transition: opacity 0.2s;
+        }
+        #vehicle-hud {
+            display: none; font-size: 18px; color: cyan; background: rgba(0,0,0,0.5); padding: 5px 15px; border-radius: 20px;
+        }
+        #active-word {
+            background: rgba(0,0,0,0.7); padding: 15px 40px; border-radius: 8px;
+            color: white; border: 2px solid #e67e22; font-size: 20px;
+        }
+        #score-board {
+            position: absolute; top: 20px; left: 20px; color: #f39c12; font-size: 32px; font-weight: bold; text-shadow: 2px 2px 4px #000;
+        }
+        #kill-feed {
+            position: absolute; top: 20px; right: 20px; text-align: right; color: white; font-size: 14px; text-shadow: 1px 1px 2px black;
+        }
+        #start-screen {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: #111; color: white; display: flex; flex-direction: column;
+            align-items: center; justify-content: center; z-index: 100; pointer-events: auto;
+        }
+        button {
+            padding: 15px 40px; font-size: 24px; background: #e67e22; border: none; color: white; cursor: pointer; border-radius: 4px; margin-top: 20px;
+        }
+        button:hover { background: #d35400; }
+        .controls-box {
+            background: rgba(255,255,255,0.1); padding: 20px; border-radius: 10px; text-align: left; margin-top: 20px;
+        }
+    </style>
+</head>
+<body>
+    <div id="crosshair"></div>
+    <div id="ui-layer">
+        <div id="score-board">SCORE: 0</div>
+        <div id="kill-feed"></div>
+        <div id="hud-bottom">
+            <div id="interaction-prompt">PRESS [F] TO DRIVE</div>
+            <div id="vehicle-hud">SPEED: 0 km/h</div>
+            <div id="active-word">STATUS: Hunting...</div>
+        </div>
+    </div>
+
+    <div id="start-screen">
+        <h1 style="font-size: 60px; color: #e67e22; margin: 0;">LUGHAT ROYALE V5</h1>
+        <h3>Flight Edition</h3>
+        <div class="controls-box">
+            <b>Controls:</b><br>
+            [W,A,S,D] Move / Drive<br>
+            [MOUSE] Aim / Steer<br>
+            [F] Enter / Exit Vehicle<br>
+            [SPACE] Jump / <b>Fly Up</b><br>
+            [SHIFT] <b>Fly Down</b><br>
+            [CLICK] Shoot
+        </div>
+        <button id="start-btn">DEPLOY</button>
+    </div>
+
+    <!-- Imports -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+        import { SimplexNoise } from 'three/addons/math/SimplexNoise.js';
+
+        // --- CONFIG ---
+        const WORLD_SIZE = 2500;
+        const WATER_LEVEL = 2;
+        const MOUNTAIN_HEIGHT = 60;
+
+        // --- VOCAB (DOUBLED) ---
+        let baseVocab = [
+            { id: 1, ar: "سيارة", en: "Car" }, { id: 2, ar: "بندقية", en: "Gun" },
+            { id: 3, ar: "خوذة", en: "Helmet" }, { id: 4, ar: "منزل", en: "Home" },
+            { id: 5, ar: "ماء", en: "Water" }, { id: 6, ar: "حقيبة", en: "Backpack" },
+            { id: 7, ar: "جسر", en: "Bridge" }, { id: 8, ar: "طائرة", en: "Plane" },
+            { id: 9, ar: "دواء", en: "Medicine" }, { id: 10, ar: "عدو", en: "Enemy" },
+            { id: 11, ar: "دراجة", en: "Bike" }, { id: 12, ar: "قارب", en: "Boat" },
+            { id: 13, ar: "مروحية", en: "Helicopter" }, { id: 14, ar: "طريق", en: "Road" },
+            { id: 15, ar: "جبل", en: "Mountain" }
+        ];
+        const vocabList = [...baseVocab, ...baseVocab.map(v => ({...v, id: v.id + 100}))];
+
+        // --- GLOBALS ---
+        let scene, camera, renderer, controls;
+        let terrainMesh;
+        let simplex = new SimplexNoise();
+        
+        const entities = []; 
+        const vehicles = [];
+        const enemies = [];
+        
+        const player = {
+            mesh: null,
+            height: 2,
+            velocity: new THREE.Vector3(),
+            onGround: false,
+            inVehicle: null,
+            score: 0,
+            target: null
+        };
+
+        const input = { w: false, a: false, s: false, d: false, space: false, shift: false };
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x87CEEB);
+            scene.fog = new THREE.Fog(0x87CEEB, 10, 500);
+
+            camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 1000);
+
+            const ambient = new THREE.HemisphereLight(0xffffff, 0x444444, 1.0);
+            scene.add(ambient);
+            const sun = new THREE.DirectionalLight(0xffffff, 1.0);
+            sun.position.set(100, 300, 100);
+            sun.castShadow = true;
+            sun.shadow.mapSize.set(1024, 1024);
+            sun.shadow.camera.top = 150; sun.shadow.camera.bottom = -150;
+            sun.shadow.camera.left = -150; sun.shadow.camera.right = 150;
+            scene.add(sun);
+
+            createTerrain();
+            createWater();
+            generateVegetation();
+
+            controls = new PointerLockControls(camera, document.body);
+            player.mesh = new THREE.Object3D();
+            player.mesh.position.set(0, getTerrainHeight(0,0) + 5, 0);
+            scene.add(player.mesh);
+
+            // --- SPAWN VEHICLES ---
+            // Guaranteed Helicopter near spawn
+            spawnVehicle('heli', 30, 30);
+            
+            // Random Vehicles
+            for(let i=0; i<12; i++) spawnVehicle('car');
+            for(let i=0; i<8; i++) spawnVehicle('bike');
+            for(let i=0; i<3; i++) spawnVehicle('boat');
+            for(let i=0; i<3; i++) spawnVehicle('heli'); // Extra helis
+
+            // Spawn Enemies
+            vocabList.forEach(item => spawnEnemyPair(item));
+
+            renderer = new THREE.WebGLRenderer({ antialias: false });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            document.body.appendChild(renderer.domElement);
+
+            document.getElementById('start-btn').addEventListener('click', () => controls.lock());
+            controls.addEventListener('lock', () => document.getElementById('start-screen').style.display = 'none');
+            controls.addEventListener('unlock', () => document.getElementById('start-screen').style.display = 'flex');
+            
+            window.addEventListener('keydown', (e) => onKey(e, true));
+            window.addEventListener('keyup', (e) => onKey(e, false));
+            window.addEventListener('mousedown', shoot);
+            window.addEventListener('resize', onResize);
+        }
+
+        // --- TERRAIN ---
+        function createTerrain() {
+            const geo = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, 64, 64);
+            geo.rotateX(-Math.PI / 2);
+            const pos = geo.attributes.position;
+            const colors = [];
+
+            for (let i = 0; i < pos.count; i++) {
+                const x = pos.getX(i);
+                const z = pos.getZ(i);
+                
+                let h = getNoiseHeight(x, z);
+                
+                // Highways
+                const roadWidth = 40;
+                let isRoad = false;
+                if (Math.abs(x) < roadWidth || Math.abs(z) < roadWidth) {
+                    h = THREE.MathUtils.lerp(h, 4, 0.95);
+                    isRoad = true;
+                }
+
+                pos.setY(i, h);
+
+                if (h < WATER_LEVEL + 0.5) colors.push(0.76, 0.7, 0.5);
+                else if (isRoad) colors.push(0.3, 0.25, 0.2);
+                else if (h > MOUNTAIN_HEIGHT * 0.8) colors.push(0.5, 0.5, 0.5);
+                else colors.push(0.3, 0.6, 0.3);
+            }
+
+            geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+            geo.computeVertexNormals();
+
+            const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
+            terrainMesh = new THREE.Mesh(geo, mat);
+            terrainMesh.receiveShadow = true;
+            terrainMesh.name = "terrain";
+            scene.add(terrainMesh);
+        }
+
+        function createWater() {
+            const geo = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE);
+            const mat = new THREE.MeshBasicMaterial({ color: 0x3498db, transparent: true, opacity: 0.7 });
+            const water = new THREE.Mesh(geo, mat);
+            water.rotation.x = -Math.PI / 2;
+            water.position.y = WATER_LEVEL;
+            scene.add(water);
+        }
+
+        function getNoiseHeight(x, z) {
+            let n = simplex.noise(x * 0.0015, z * 0.0015) * MOUNTAIN_HEIGHT;
+            const dist = Math.sqrt(x*x + z*z);
+            const maxDist = WORLD_SIZE / 2;
+            const falloff = Math.max(0, 1 - Math.pow(dist / (maxDist * 0.9), 2));
+            return Math.max(-10, n * falloff);
+        }
+
+        function getTerrainHeight(x, z) {
+            const ray = new THREE.Raycaster(new THREE.Vector3(x, 300, z), new THREE.Vector3(0, -1, 0));
+            const hits = ray.intersectObject(terrainMesh);
+            return hits.length > 0 ? hits[0].point.y : 0;
+        }
+
+        function generateVegetation() {
+            const treeGeo = new THREE.CylinderGeometry(1, 2, 8, 5);
+            const treeMat = new THREE.MeshStandardMaterial({color: 0x2d5a27});
+            for(let i=0; i<200; i++) {
+                const x = (Math.random() - 0.5) * WORLD_SIZE * 0.8;
+                const z = (Math.random() - 0.5) * WORLD_SIZE * 0.8;
+                if(Math.abs(x) < 50 || Math.abs(z) < 50) continue;
+                const y = getTerrainHeight(x, z);
+                if (y > WATER_LEVEL + 2) {
+                    const tree = new THREE.Mesh(treeGeo, treeMat);
+                    tree.position.set(x, y + 4, z);
+                    tree.castShadow = true;
+                    scene.add(tree);
+                }
+            }
+        }
+
+        // --- VEHICLES ---
+        class Vehicle {
+            constructor(type, tx, tz) {
+                this.type = type;
+                this.mesh = new THREE.Group();
+                this.speed = 0;
+                this.maxSpeed = 1.0;
+                this.turnSpeed = 0.03;
+                this.driver = null;
+                
+                this.createModel();
+                
+                // Spawn logic
+                let sx, sz;
+                if (tx !== undefined && tz !== undefined) {
+                    sx = tx; sz = tz; // Manual spawn
+                } else if(type === 'boat') {
+                    let ang = Math.random() * Math.PI * 2;
+                    let dist = WORLD_SIZE/2 - 100;
+                    sx = Math.cos(ang) * dist;
+                    sz = Math.sin(ang) * dist;
+                } else {
+                    // Random spawn
+                    sx = (Math.random() - 0.5) * 1000;
+                    sz = (Math.random() - 0.5) * 1000;
+                }
+                
+                this.mesh.position.set(sx, 100, sz);
+                scene.add(this.mesh);
+                vehicles.push(this);
+                entities.push(this);
+                
+                this.snapToTerrain();
+            }
+
+            createModel() {
+                const matBody = new THREE.MeshStandardMaterial({ color: Math.random() * 0xffffff });
+                const matWheel = new THREE.MeshStandardMaterial({ color: 0x111111 });
+
+                if (this.type === 'car') {
+                    this.maxSpeed = 1.8;
+                    const body = new THREE.Mesh(new THREE.BoxGeometry(4, 2, 7), matBody);
+                    body.position.y = 1.5;
+                    this.mesh.add(body);
+                    const wGeo = new THREE.BoxGeometry(0.5, 1, 1);
+                    [[-2,2], [2,2], [-2,-2], [2,-2]].forEach(p => {
+                        const w = new THREE.Mesh(wGeo, matWheel);
+                        w.position.set(p[0], 1, p[1]);
+                        this.mesh.add(w);
+                    });
+                } 
+                else if (this.type === 'bike') {
+                    this.maxSpeed = 2.2;
+                    this.turnSpeed = 0.06;
+                    const body = new THREE.Mesh(new THREE.BoxGeometry(1, 2, 4), matBody);
+                    body.position.y = 1.5;
+                    this.mesh.add(body);
+                }
+                else if (this.type === 'boat') {
+                    this.maxSpeed = 1.5;
+                    const hull = new THREE.Mesh(new THREE.BoxGeometry(5, 2, 10), matBody);
+                    hull.position.y = 1;
+                    this.mesh.add(hull);
+                }
+                else if (this.type === 'heli') {
+                    this.maxSpeed = 2.0;
+                    const body = new THREE.Mesh(new THREE.BoxGeometry(4, 4, 8), matBody);
+                    body.position.y = 2;
+                    const rotor = new THREE.Mesh(new THREE.BoxGeometry(12, 0.2, 1), matWheel);
+                    rotor.position.y = 4.2;
+                    this.rotor = rotor; 
+                    const tail = new THREE.Mesh(new THREE.BoxGeometry(1,1,6), matBody);
+                    tail.position.set(0,2,-6);
+                    this.mesh.add(body, rotor, tail);
+                }
+            }
+
+            snapToTerrain() {
+                const y = getTerrainHeight(this.mesh.position.x, this.mesh.position.z);
+                
+                if (this.type === 'boat') {
+                    this.mesh.position.y = Math.max(y, WATER_LEVEL);
+                } else if (this.type === 'heli') {
+                    if (this.mesh.position.y < y) this.mesh.position.y = y;
+                } else {
+                    this.mesh.position.y = y + 0.5;
+                    // Simplified tilt
+                    const fwdY = getTerrainHeight(this.mesh.position.x, this.mesh.position.z + 2);
+                    const tilt = Math.atan2(fwdY - y, 2);
+                    this.mesh.rotation.x = -tilt; 
+                }
+            }
+
+            drive(inputs) {
+                if(inputs.w) this.speed += 0.02;
+                if(inputs.s) this.speed -= 0.02;
+                this.speed *= 0.97;
+
+                if(Math.abs(this.speed) > 0.01) {
+                    if(inputs.a) this.mesh.rotation.y += this.turnSpeed * Math.sign(this.speed);
+                    if(inputs.d) this.mesh.rotation.y -= this.turnSpeed * Math.sign(this.speed);
+                }
+
+                if(this.type === 'heli') {
+                    if(inputs.space) this.mesh.position.y += 0.6;
+                    if(inputs.shift) this.mesh.position.y -= 0.6;
+                    this.rotor.rotation.y += 0.8;
+                    const gy = getTerrainHeight(this.mesh.position.x, this.mesh.position.z);
+                    if(this.mesh.position.y < gy) this.mesh.position.y = gy;
+                }
+
+                this.mesh.translateZ(this.speed * 20);
+
+                if(this.type !== 'heli') this.snapToTerrain();
+                if(this.type === 'boat' && getTerrainHeight(this.mesh.position.x, this.mesh.position.z) > WATER_LEVEL) this.speed = 0;
+            }
+        }
+
+        // --- ENEMIES ---
+        class Enemy {
+            constructor(data, isArabic, partnerId) {
+                this.data = data;
+                this.isArabic = isArabic;
+                this.partnerId = partnerId;
+                this.id = Math.random().toString(36).substr(2, 9);
+                this.mesh = new THREE.Group();
+                this.captured = false;
+                
+                const mat = new THREE.MeshBasicMaterial({ color: isArabic ? 0xe74c3c : 0xf1c40f });
+                const body = new THREE.Mesh(new THREE.CapsuleGeometry(1, 3, 4, 8), mat);
+                body.position.y = 1.5;
+                this.mesh.add(body);
+                
+                const canvas = document.createElement('canvas');
+                const ctx = canvas.getContext('2d');
+                canvas.width = 256; canvas.height = 64;
+                ctx.fillStyle = "rgba(0,0,0,0.6)"; ctx.fillRect(0,0,256,64);
+                ctx.font = "bold 30px Arial"; ctx.fillStyle = "white"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+                if(isArabic) canvas.dir = "rtl";
+                ctx.fillText(isArabic?data.ar:data.en, 128, 32);
+                const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas) }));
+                sprite.position.y = 4;
+                sprite.scale.set(6, 1.5, 1);
+                this.mesh.add(sprite);
+
+                let x, z, y, attempts=0;
+                do {
+                    x = (Math.random()-0.5)*WORLD_SIZE*0.9;
+                    z = (Math.random()-0.5)*WORLD_SIZE*0.9;
+                    y = getTerrainHeight(x, z);
+                    attempts++;
+                } while (y < WATER_LEVEL && attempts < 5);
+
+                this.mesh.position.set(x, y, z);
+                this.mesh.userData = { isEnemy: true, ref: this };
+                scene.add(this.mesh);
+                enemies.push(this);
+                entities.push(this);
+
+                this.state = 'IDLE';
+                this.vehicle = null;
+
+                if(Math.random() > 0.85) {
+                    const car = new Vehicle('car', x, z);
+                    this.enterVehicle(car);
+                }
+            }
+
+            enterVehicle(v) {
+                this.vehicle = v;
+                v.driver = this;
+                this.state = 'DRIVING';
+                this.mesh.position.set(0, 0, 0);
+                v.mesh.add(this.mesh);
+            }
+
+            update(playerPos) {
+                if(this.captured) return;
+                if (this.state === 'IDLE') {
+                    const y = getTerrainHeight(this.mesh.position.x, this.mesh.position.z);
+                    this.mesh.position.y = y;
+                    this.mesh.lookAt(playerPos.x, this.mesh.position.y, playerPos.z);
+                } 
+                else if (this.state === 'DRIVING') {
+                    const v = this.vehicle;
+                    const localTarget = v.mesh.worldToLocal(playerPos.clone());
+                    const inputs = { w: true, s: false, a: false, d: false };
+                    if (localTarget.x < -10) inputs.d = true; 
+                    else if (localTarget.x > 10) inputs.a = true;
+                    if(Math.abs(v.speed) < 0.1) inputs.s = true; 
+                    v.drive(inputs);
+                }
+            }
+
+            hit() {
+                if(this.captured) return;
+                
+                if(player.target === null) {
+                    this.captured = true;
+                    player.target = this;
+                    updateHUD(`CAPTURED: ${this.isArabic?this.data.ar:this.data.en}. Find Match!`);
+                    this.mesh.children[0].material.color.setHex(0x00ff00);
+                } else {
+                    if(this.data.id === player.target.data.id && this !== player.target) {
+                        score(10, `MATCHED: ${this.data.en}`);
+                        this.captured = true;
+                        this.mesh.children[0].material.color.setHex(0x00ff00);
+                        setTimeout(() => {
+                            safeRemove(this.mesh);
+                            safeRemove(player.target.mesh);
+                            if(this.vehicle) safeRemove(this.vehicle.mesh);
+                            const idx1 = enemies.indexOf(this); if(idx1>-1) enemies.splice(idx1,1);
+                            const idx2 = enemies.indexOf(player.target); if(idx2>-1) enemies.splice(idx2,1);
+                            player.target = null;
+                            updateHUD("Hunting...");
+                            spawnEnemyPair(vocabList[Math.floor(Math.random()*vocabList.length)]);
+                        }, 1000);
+                    } else {
+                        score(0, "WRONG MATCH!");
+                        player.target.captured = false;
+                        player.target.mesh.children[0].material.color.setHex(player.target.isArabic?0xe74c3c:0xf1c40f);
+                        player.target = null;
+                        updateHUD("Hunting...");
+                    }
+                }
+            }
+        }
+
+        // --- UTILS ---
+        function safeRemove(obj) {
+            if(!obj) return;
+            scene.remove(obj);
+            if(obj.geometry) obj.geometry.dispose();
+            if(obj.material) obj.material.dispose();
+        }
+
+        function onKey(e, down) {
+            const k = e.code;
+            // Prevent default browser scrolling
+            if(['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(k)) e.preventDefault();
+            
+            if (k === 'KeyW') input.w = down;
+            if (k === 'KeyS') input.s = down;
+            if (k === 'KeyA') input.a = down;
+            if (k === 'KeyD') input.d = down;
+            if (k === 'Space') input.space = down;
+            if (k === 'ShiftLeft') input.shift = down;
+            if (down && k === 'KeyF') tryEnterExitVehicle();
+        }
+
+        function tryEnterExitVehicle() {
+            if (player.inVehicle) {
+                const v = player.inVehicle;
+                player.inVehicle = null;
+                v.driver = null;
+                scene.attach(player.mesh);
+                player.mesh.position.copy(v.mesh.position);
+                player.mesh.position.x += 5; player.mesh.position.y += 2;
+                controls.lock();
+            } else {
+                let nearest = null;
+                let minDst = 25; // Increased range
+                vehicles.forEach(v => {
+                    const d = player.mesh.position.distanceTo(v.mesh.position);
+                    if (d < minDst) { nearest = v; minDst = d; }
+                });
+                if (nearest) {
+                    player.inVehicle = nearest;
+                    nearest.driver = player;
+                    nearest.mesh.add(player.mesh);
+                    player.mesh.position.set(0, 1, 0);
+                }
+            }
+        }
+
+        function spawnEnemyPair(data) {
+            const e1 = new Enemy(data, true, null);
+            const e2 = new Enemy(data, false, e1.id);
+            e1.partnerId = e2.id;
+        }
+
+        function spawnVehicle(type, tx, tz) {
+            new Vehicle(type, tx, tz);
+        }
+
+        function shoot() {
+            if(!controls.isLocked && !player.inVehicle) return;
+
+            const ray = new THREE.Raycaster();
+            ray.setFromCamera(new THREE.Vector2(0,0), camera);
+            
+            const targets = [terrainMesh, ...entities.map(e => e.mesh)];
+            const hits = ray.intersectObjects(targets, true);
+            
+            for(let hit of hits) {
+                let obj = hit.object;
+                while(obj.parent && obj.parent !== scene && !obj.userData.isEnemy) {
+                    obj = obj.parent;
+                }
+                if(obj.userData && obj.userData.isEnemy) {
+                    obj.userData.ref.hit();
+                    break;
+                }
+                if(hit.distance < 500 && hit.object.name !== 'terrain') break; 
+            }
+            camera.rotation.x += 0.02;
+            setTimeout(() => camera.rotation.x -= 0.02, 50);
+        }
+
+        function score(pts, msg) {
+            player.score += pts;
+            document.getElementById('score-board').innerText = "SCORE: " + player.score;
+            const feed = document.getElementById('kill-feed');
+            feed.innerHTML += `<div>${msg}</div>`;
+            setTimeout(() => feed.firstChild?.remove(), 3000);
+        }
+
+        function updateHUD(txt) {
+            document.getElementById('active-word').innerHTML = txt;
+        }
+
+        function onResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            if (player.inVehicle) {
+                player.inVehicle.drive(input);
+                
+                const vPos = player.inVehicle.mesh.position;
+                const offset = new THREE.Vector3(0, 8, -20);
+                offset.applyQuaternion(player.inVehicle.mesh.quaternion);
+                camera.position.lerp(vPos.clone().add(offset), 0.2);
+                camera.lookAt(vPos.clone().add(new THREE.Vector3(0,2,0)));
+                
+                document.getElementById('vehicle-hud').style.display = 'block';
+                document.getElementById('vehicle-hud').innerText = `${player.inVehicle.type.toUpperCase()} - ${(player.inVehicle.speed*100).toFixed(0)} km/h`;
+
+            } else {
+                if(controls.isLocked) {
+                    const delta = 0.016;
+                    player.velocity.x -= player.velocity.x * 10.0 * delta;
+                    player.velocity.z -= player.velocity.z * 10.0 * delta;
+                    player.velocity.y -= 9.8 * 10.0 * delta;
+
+                    const dir = new THREE.Vector3();
+                    dir.z = Number(input.w) - Number(input.s);
+                    dir.x = Number(input.d) - Number(input.a);
+                    dir.normalize();
+
+                    if (input.w || input.s) player.velocity.z -= dir.z * 400.0 * delta;
+                    if (input.a || input.d) player.velocity.x -= dir.x * 400.0 * delta;
+                    
+                    if (input.space && player.onGround) {
+                        player.velocity.y += 80;
+                        player.onGround = false;
+                    }
+
+                    controls.moveRight(-player.velocity.x * delta);
+                    controls.moveForward(-player.velocity.z * delta);
+                    player.mesh.position.copy(camera.position); 
+                    player.mesh.position.y -= player.height;
+
+                    const terrY = getTerrainHeight(camera.position.x, camera.position.z);
+                    if (camera.position.y < terrY + player.height) {
+                        camera.position.y = terrY + player.height;
+                        player.velocity.y = 0;
+                        player.onGround = true;
+                    }
+                }
+                document.getElementById('vehicle-hud').style.display = 'none';
+            }
+            
+            if(!player.inVehicle) {
+                let nearV = false;
+                for(let v of vehicles) {
+                    if(player.mesh.position.distanceTo(v.mesh.position) < 25) {
+                        nearV = true; break;
+                    }
+                }
+                document.getElementById('interaction-prompt').style.opacity = nearV ? 1 : 0;
+            }
+
+            enemies.forEach(e => e.update(player.mesh.position));
+            renderer.render(scene, camera);
+        }
+
+        init();
+        animate();
+
+    </script>
+</body>
+</html>
